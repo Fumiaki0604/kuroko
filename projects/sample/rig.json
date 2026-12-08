@@ -1,0 +1,68 @@
+{
+  "source": "sample_chara.png",
+  "background": [250, 246, 240],
+
+  "params": {
+    "breath":     {"min": 0,  "max": 1, "default": 0, "note": "呼吸（1で吸い込み）"},
+    "body_sway":  {"min": -1, "max": 1, "default": 0, "note": "体の左右の揺れ"},
+    "head_tilt":  {"min": -1, "max": 1, "default": 0, "note": "首の傾き（+で画面右回り）"},
+    "head_nod":   {"min": -1, "max": 1, "default": 0, "note": "うなずき（+で下）"},
+    "hair_sway":  {"min": -1, "max": 1, "default": 0, "note": "横髪の揺れ"},
+    "blink":      {"min": 0,  "max": 1, "default": 0, "note": "まばたき（1で閉じる）"}
+  },
+
+  "parts": [
+    {"id": "eye_l", "mask": {"shape": "ellipse", "center": [213, 278], "radius": [29, 31], "feather": 3}, "fill": "auto"},
+    {"id": "eye_r", "mask": {"shape": "ellipse", "center": [299, 278], "radius": [29, 31], "feather": 3}, "fill": "auto"}
+  ],
+
+  "deformers": [
+    {"id": "blink_l", "type": "scale", "target": "eye_l", "pivot": [213, 300],
+     "sy": {"param": "blink", "map": [[0, 1], [1, 0.1]]}},
+    {"id": "blink_r", "type": "scale", "target": "eye_r", "pivot": [299, 300],
+     "sy": {"param": "blink", "map": [[0, 1], [1, 0.1]]}},
+
+    {"id": "hair_l", "type": "translate",
+     "region": {"shape": "polygon", "points": [[122, 300], [188, 300], [190, 525], [120, 525]], "feather": 10,
+                "gradient": {"from": [150, 300], "to": [150, 510]}},
+     "x": {"param": "hair_sway", "map": [[-1, -10], [1, 10]]}},
+    {"id": "hair_r", "type": "translate",
+     "region": {"shape": "polygon", "points": [[324, 300], [390, 300], [392, 525], [322, 525]], "feather": 10,
+                "gradient": {"from": [360, 300], "to": [360, 510]}},
+     "x": {"param": "hair_sway", "map": [[-1, -10], [1, 10]]}},
+
+    {"id": "head_nod", "type": "translate",
+     "region": {"shape": "ellipse", "center": [256, 250], "radius": [160, 150], "feather": 60},
+     "y": {"param": "head_nod", "map": [[-1, -6], [1, 8]]}},
+    {"id": "head_tilt", "type": "rotate", "pivot": [256, 400],
+     "region": {"shape": "ellipse", "center": [256, 250], "radius": [165, 160], "feather": 60},
+     "angle": {"param": "head_tilt", "map": [[-1, -7], [1, 7]]}},
+
+    {"id": "breath", "type": "scale", "pivot": [256, 640],
+     "sy": {"param": "breath", "map": [[0, 1], [1, 1.018]]}},
+    {"id": "body_sway", "type": "rotate", "pivot": [256, 760],
+     "angle": {"param": "body_sway", "map": [[-1, -2], [1, 2]]}}
+  ],
+
+  "animations": {
+    "idle": {
+      "duration": 4, "fps": 20,
+      "tracks": {
+        "breath":    {"sine": {"period": 4, "amp": 0.5, "offset": 0.5, "phase": -90}},
+        "body_sway": {"sine": {"period": 4, "amp": 0.5}},
+        "head_tilt": {"sine": {"period": 4, "amp": 0.35, "phase": -30}},
+        "hair_sway": {"sine": {"period": 4, "amp": 0.6, "phase": -80}},
+        "blink":     {"keys": [[0, 0], [2.4, 0], [2.5, 1], [2.6, 1], [2.72, 0], [4, 0]]}
+      }
+    },
+    "nod": {
+      "duration": 2, "fps": 20,
+      "tracks": {
+        "head_nod":  {"keys": [[0, 0], [0.35, 1], [0.7, -0.2], [1.05, 1], [1.5, 0], [2, 0]]},
+        "head_tilt": {"keys": [[0, 0], [0.5, 0.3], [1.5, 0.3], [2, 0]]},
+        "hair_sway": {"keys": [[0, 0], [0.6, 0.4], [1.2, -0.3], [2, 0]]},
+        "blink":     {"keys": [[0, 0], [0.3, 0], [0.4, 1], [0.55, 0], [2, 0]]}
+      }
+    }
+  }
+}

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Kuroko viewer</title>
+<style>
+  :root {
+    --ink: #222; --sub: #6b6b6b; --line: #dcd9d3; --panel: #faf9f7; --stage: #e9e7e3;
+    --accent: #2f5fb3; --err: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 14px/1.5 "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    color: var(--ink); background: var(--panel);
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px;
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .08em; }
+  header .grow { flex: 1; }
+  #status { color: var(--sub); font-size: 12px; transition: color .3s; }
+  #status.flash { color: var(--accent); }
+  #error {
+    display: none; padding: 8px 16px; color: #fff; background: var(--err);
+    font: 12px/1.5 Consolas, monospace; white-space: pre-wrap;
+  }
+  main { display: grid; grid-template-columns: 1fr 320px; flex: 1; min-height: 0; }
+  #stage {
+    background: var(--stage); display: flex;
+    overflow: auto; min-height: 0; padding: 12px;
+  }
+  #stage > * { margin: auto; }
+  #stage canvas { box-shadow: 0 1px 4px rgba(0,0,0,.15); background: #fff; image-rendering: auto; }
+  #stage img { max-width: 100%; display: none; }
+  aside { border-left: 1px solid var(--line); overflow-y: auto; padding: 14px 16px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 14px; }
+  .tabs button {
+    flex: 1; padding: 6px 0; border: 1px solid var(--line); background: #fff; cursor: pointer;
+    font: inherit; color: var(--sub);
+  }
+  .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .pane { display: none; }
+  .pane.on { display: block; }
+  .param { margin-bottom: 12px; }
+  .param .row { display: flex; justify-content: space-between; align-items: baseline; }
+  .param .name { font-weight: 600; }
+  .param .val { font: 12px Consolas, monospace; color: var(--sub); }
+  .param .note { font-size: 12px; color: var(--sub); }
+  input[type=range] { width: 100%; margin: 2px 0 0; }
+  select, button.plain {
+    font: inherit; padding: 4px 8px; border: 1px solid var(--line); background: #fff; cursor: pointer;
+  }
+  .ctl { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .hint { font-size: 12px; color: var(--sub); margin-top: 16px; line-height: 1.7; }
+  label.small { font-size: 12px; color: var(--sub); }
+</style>
+</head>
+<body>
+<header>
+  <h1>KUROKO</h1>
+  <select id="project"></select>
+  <label class="small">画質
+    <select id="scale">
+      <option value="0.5">速い（1/2）</option>
+      <option value="1">原寸</option>
+    </select>
+  </label>
+  <div class="grow"></div>
+  <div id="status">接続中…</div>
+</header>
+<div id="error"></div>
+<main>
+  <div id="stage">
+    <canvas id="canvas" width="10" height="10"></canvas>
+    <img id="debugImg" alt="">
+  </div>
+  <aside>
+    <div class="tabs">
+      <button data-mode="params" class="on">パラメータ</button>
+      <button data-mode="anim">アニメ</button>
+      <button data-mode="debug">範囲</button>
+    </div>
+
+    <div class="pane on" id="pane-params">
+      <div id="params"></div>
+      <button class="plain" id="reset">すべて初期値に戻す</button>
+    </div>
+
+    <div class="pane" id="pane-anim">
+      <div class="ctl">
+        <select id="anim"></select>
+        <button class="plain" id="play">一時停止</button>
+      </div>
+      <input type="range" id="scrub" min="0" max="0" value="0">
+      <div class="ctl"><span class="small" id="animInfo"></span></div>
+    </div>
+
+    <div class="pane" id="pane-debug">
+      <p class="hint">ピンク: 部品の切り抜き範囲<br>青: 変形が効く範囲（濃いほど強い）<br>赤丸: 回転・拡大の中心<br>緑線: gradient（from → to）</p>
+    </div>
+
+    <p class="hint">rig.json や画像が書き換わると、自動で読み直します。<br>Claude Code に頼んだ変更が、そのままここに反映されます。</p>
+  </aside>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const S = {
+  project: null, version: null, rig: null, mode: "params",
+  pose: {}, scale: 0.5,
+  anim: null, frames: [], loaded: 0, frameIdx: 0, playing: true, loadToken: 0, lastTick: 0,
+};
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  const body = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(body.error || r.statusText);
+  return body;
+}
+async function getBitmap(url) {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({ error: r.statusText }));
+    throw new Error(body.error || r.statusText);
+  }
+  return createImageBitmap(await r.blob());
+}
+const q = (extra = "") => `project=${encodeURIComponent(S.project)}&scale=${S.scale}${extra}`;
+
+function showError(msg) {
+  $("error").style.display = msg ? "block" : "none";
+  $("error").textContent = msg ? "エラー: " + msg : "";
+}
+function setStatus(text, flash = false) {
+  $("status").textContent = text;
+  $("status").classList.toggle("flash", flash);
+  if (flash) setTimeout(() => $("status").classList.remove("flash"), 1500);
+}
+const now = () => new Date().toLocaleTimeString("ja-JP");
+
+// ---- 表示
+function fitCanvas() {
+  if (!S.rig) return;
+  const st = $("stage");
+  const z = Math.min((st.clientWidth - 24) / S.rig.width, (st.clientHeight - 24) / S.rig.height, 1.5);
+  $("canvas").style.width = Math.floor(S.rig.width * z) + "px";
+  $("canvas").style.height = Math.floor(S.rig.height * z) + "px";
+}
+function draw(bmp) {
+  const c = $("canvas");
+  if (c.width !== bmp.width || c.height !== bmp.height) { c.width = bmp.width; c.height = bmp.height; }
+  c.getContext("2d").drawImage(bmp, 0, 0);
+}
+window.addEventListener("resize", fitCanvas);
+
+// ---- プロジェクトと rig
+async function loadProjects() {
+  const { projects } = await getJSON("/api/projects");
+  const sel = $("project");
+  sel.innerHTML = projects.map((p) => `<option>${p}</option>`).join("");
+  const want = decodeURIComponent(location.hash.slice(1));
+  S.project = projects.includes(want) ? want : projects[0] || null;
+  sel.value = S.project || "";
+  if (!S.project) { showError("projects/ に rig.json を持つフォルダがありません"); return; }
+  await loadRig();
+}
+
+async function loadRig() {
+  let rig;
+  try {
+    rig = await getJSON(`/api/rig?${q()}`);
+  } catch (e) {
+    showError(e.message);
+    return;
+  }
+  showError("");
+  const first = !S.rig;
+  S.rig = rig;
+  S.version = rig.version;
+
+  // パラメータ（値は可能な限り引き継ぐ）
+  const pose = {};
+  for (const [k, p] of Object.entries(rig.params)) {
+    pose[k] = k in S.pose ? Math.min(Math.max(S.pose[k], p.min), p.max) : p.default;
+  }
+  S.pose = pose;
+  $("params").innerHTML = Object.entries(rig.params).map(([k, p]) => `
+    <div class="param">
+      <div class="row"><span class="name">${k}</span><span class="val" id="v-${k}"></span></div>
+      <input type="range" data-param="${k}" min="${p.min}" max="${p.max}" step="${(p.max - p.min) / 200}" value="${pose[k]}">
+      ${p.note ? `<div class="note">${p.note}</div>` : ""}
+    </div>`).join("");
+  for (const el of $("params").querySelectorAll("input")) {
+    const k = el.dataset.param;
+    $("v-" + k).textContent = (+pose[k]).toFixed(2);
+    el.addEventListener("input", () => {
+      S.pose[k] = +el.value;
+      $("v-" + k).textContent = (+el.value).toFixed(2);
+      requestPose();
+    });
+  }
+
+  // アニメーション
+  const names = Object.keys(rig.animations);
+  $("anim").innerHTML = names.map((n) => `<option>${n}</option>`).join("");
+  if (!names.includes(S.anim)) S.anim = names[0] || null;
+  $("anim").value = S.anim || "";
+
+  fitCanvas();
+  if (!first) setStatus(`更新を反映しました ${now()}`, true);
+  else setStatus(`${S.project}  ${rig.width}x${rig.height}`);
+  refreshView();
+}
+
+function refreshView() {
+  $("canvas").style.display = S.mode === "debug" ? "none" : "";
+  $("debugImg").style.display = S.mode === "debug" ? "block" : "none";
+  if (S.mode === "params") requestPose();
+  else if (S.mode === "anim") loadFrames();
+  else $("debugImg").src = `/api/debug?${q()}&v=${S.version}`;
+}
+
+// ---- パラメータ表示（同時に1件だけ問い合わせ、最新の値を優先）
+let poseBusy = false, poseDirty = false;
+async function requestPose() {
+  if (poseBusy) { poseDirty = true; return; }
+  poseBusy = true;
+  do {
+    poseDirty = false;
+    const params = Object.entries(S.pose).map(([k, v]) => `&p.${encodeURIComponent(k)}=${v}`).join("");
+    try {
+      const bmp = await getBitmap(`/api/pose?${q(params)}`);
+      if (S.mode === "params") draw(bmp);
+    } catch (e) { showError(e.message); }
+  } while (poseDirty);
+  poseBusy = false;
+}
+
+// ---- アニメーション
+async function loadFrames() {
+  if (!S.anim) { $("animInfo").textContent = "アニメーションが定義されていません"; return; }
+  const token = ++S.loadToken;
+  const info = S.rig.animations[S.anim];
+  S.frames = new Array(info.frames).fill(null);
+  S.loaded = 0;
+  S.frameIdx = 0;
+  $("scrub").max = info.frames - 1;
+  let next = 0;
+  const worker = async () => {
+    while (next < info.frames && token === S.loadToken) {
+      const i = next++;
+      try {
+        const bmp = await getBitmap(`/api/frame?${q(`&anim=${encodeURIComponent(S.anim)}&i=${i}`)}&v=${S.version}`);
+        if (token !== S.loadToken) return;
+        S.frames[i] = bmp;
+        S.loaded++;
+        updateAnimInfo();
+      } catch (e) { showError(e.message); return; }
+    }
+  };
+  updateAnimInfo();
+  await Promise.all([worker(), worker(), worker()]);
+}
+
+function updateAnimInfo() {
+  if (!S.anim || !S.rig) return;
+  const info = S.rig.animations[S.anim];
+  const loading = S.loaded < info.frames ? `  読み込み ${S.loaded}/${info.frames}` : "";
+  $("animInfo").textContent = `${info.duration}s / ${info.fps}fps / ${S.frameIdx + 1}コマ目${loading}`;
+}
+
+function tick(ts) {
+  requestAnimationFrame(tick);
+  if (S.mode !== "anim" || !S.anim || !S.rig) return;
+  const info = S.rig.animations[S.anim];
+  if (S.playing && ts - S.lastTick >= 1000 / info.fps) {
+    S.lastTick = ts;
+    let n = (S.frameIdx + 1) % info.frames;
+    if (!S.frames[n]) n = 0;            // まだ読み込んでいないコマは飛ばして先頭へ
+    S.frameIdx = n;
+    $("scrub").value = n;
+    updateAnimInfo();
+  }
+  const bmp = S.frames[S.frameIdx];
+  if (bmp) draw(bmp);
+}
+requestAnimationFrame(tick);
+
+// ---- 操作
+function setMode(mode, refresh = true) {
+  S.mode = mode;
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x.dataset.mode === mode));
+  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === "pane-" + mode));
+  if (refresh) refreshView();
+}
+for (const b of document.querySelectorAll(".tabs button")) {
+  b.addEventListener("click", () => setMode(b.dataset.mode));
+}
+{
+  const m = new URLSearchParams(location.search).get("mode");
+  if (["params", "anim", "debug"].includes(m)) setMode(m, false);
+}
+$("project").addEventListener("change", () => {
+  S.project = $("project").value;
+  location.hash = encodeURIComponent(S.project);
+  S.rig = null; S.pose = {};
+  loadRig();
+});
+$("scale").addEventListener("change", () => { S.scale = +$("scale").value; refreshView(); });
+$("reset").addEventListener("click", () => {
+  for (const el of $("params").querySelectorAll("input")) {
+    const k = el.dataset.param;
+    S.pose[k] = S.rig.params[k].default;
+    el.value = S.pose[k];
+    $("v-" + k).textContent = (+S.pose[k]).toFixed(2);
+  }
+  requestPose();
+});
+$("anim").addEventListener("change", () => { S.anim = $("anim").value; loadFrames(); });
+$("play").addEventListener("click", () => {
+  S.playing = !S.playing;
+  $("play").textContent = S.playing ? "一時停止" : "再生";
+});
+$("scrub").addEventListener("input", () => {
+  S.playing = false;
+  $("play").textContent = "再生";
+  S.frameIdx = +$("scrub").value;
+  updateAnimInfo();
+});
+
+// ---- 変更の監視（1秒ごと）
+setInterval(async () => {
+  if (!S.project) return;
+  try {
+    const { version } = await getJSON(`/api/version?project=${encodeURIComponent(S.project)}`);
+    if (version !== S.version) { S.version = version; await loadRig(); }
+  } catch (e) { /* サーバー停止中などは無視 */ }
+}, 1000);
+
+loadProjects().catch((e) => showError(e.message));
+</script>
+</body>
+</html>
